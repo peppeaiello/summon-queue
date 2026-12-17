@@ -3,6 +3,7 @@
 ## Notes: Group members type 123 in party or raid chat to join a summon queue; one key targets the next one and casts Ritual of Summoning.
 ## Author: Manke
 ## X-License: GPL-3.0
+## X-Curse-Project-ID: 1881796
 ## Version: 1.0.0
 ## IconTexture: Interface\Icons\Spell_Shadow_Twilight
 ## SavedVariablesPerCharacter: SummonQueueDB
