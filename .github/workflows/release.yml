@@ -1,0 +1,33 @@
+# Builds the addon zip and uploads it to CurseForge and to GitHub Releases
+# every time a version tag is pushed (for example: git tag v1.2.1 && git push --tags).
+# Needs the repository secret CF_API_TOKEN (a CurseForge API token).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Only this version's part of CHANGELOG.md goes on GitHub and CurseForge
+      - name: Release notes of this version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '/^## /{on = ($2 == v); next} on' CHANGELOG.md | sed '/./,$!d' > .release-notes.md
+          if ! grep -q . .release-notes.md; then
+            echo "::error::CHANGELOG.md has no section '## $version'"
+            exit 1
+          fi
+      - uses: BigWigsMods/packager@v2

@@ -1,0 +1,13 @@
+package-as: SummonQueue
+
+enable-nolib-creation: no
+
+ignore:
+  - README.md
+  - .github
+  - .gitignore
+
+# .release-notes.md is made from CHANGELOG.md by .github/workflows/release.yml
+manual-changelog:
+  filename: .release-notes.md
+  markup-type: markdown

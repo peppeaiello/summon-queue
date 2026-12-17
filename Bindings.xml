@@ -1,0 +1,3 @@
+<Bindings>
+    <Binding name="CLICK SummonQueueNextButton:LeftButton" runOnUp="true" header="SUMMONQUEUE" category="ADDONS"/>
+</Bindings>
