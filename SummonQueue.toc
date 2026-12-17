@@ -1,5 +1,5 @@
 ## Interface: 16001
-## Title: Summon Queue
+## Title: Warlock Summon Queue QoL
 ## Notes: Group members type 123 in party or raid chat to join a summon queue; one key targets the next one and casts Ritual of Summoning.
 ## Author: Manke
 ## X-License: GPL-3.0

@@ -1,4 +1,4 @@
-# Summon Queue
+# Warlock Summon Queue QoL
 
 A summon queue for warlocks on **WoW Forever**.
 
