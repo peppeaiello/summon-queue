@@ -12,6 +12,7 @@ local addonName = ...
 local KEYWORD_DEFAULT = "123"
 local RITUAL_SPELL_ID = 698
 local RITUAL_FALLBACK = "Ritual of Summoning"
+local SHARD_ITEM_ID = 6265
 local NEAR_DISTANCE_INDEX = 4 -- CheckInteractDistance: about 28 yards
 local MAX_ROWS = 8
 local ROW_HEIGHT = 16
@@ -24,7 +25,7 @@ _G["BINDING_NAME_CLICK " .. BUTTON_NAME .. ":LeftButton"] = "Summon the next pla
 
 local queue = {}        -- {sender = "First-Last", name = "First Last", guid = "Player-..." or nil}
 local db
-local frame, button, title, rows = nil, nil, nil, {}
+local frame, button, title, shardText, rows = nil, nil, nil, nil, {}
 local secureDirty = false
 local currentEntry = nil -- the entry the button aims at
 local aimName = nil      -- who the secure button really aims at (set only out of combat)
@@ -65,6 +66,57 @@ local function RitualName()
         return RITUAL_FALLBACK
     end
     return name
+end
+
+-- Only a warlock who knows the ritual can use the queue: on every other
+-- character the keyword gets no answer.
+local OFF_TEXT = "Summon Queue is OFF. Type /sq on to turn it on."
+local NOT_WARLOCK_TEXT = "Summon Queue works only on a warlock."
+local NO_RITUAL_TEXT = "This warlock has not learned Ritual of Summoning yet."
+
+local function IsWarlock()
+    local _, class = UnitClass("player")
+    return class == "WARLOCK"
+end
+
+local ritualKnown = false -- once known, it stays known
+
+local function CanSummon()
+    if not ritualKnown and IsWarlock() then
+        if C_SpellBook and type(C_SpellBook.IsSpellKnown) == "function" then
+            ritualKnown = C_SpellBook.IsSpellKnown(RITUAL_SPELL_ID) == true
+        elseif type(IsPlayerSpell) == "function" then
+            ritualKnown = IsPlayerSpell(RITUAL_SPELL_ID) == true
+        else
+            ritualKnown = true
+        end
+    end
+    return ritualKnown
+end
+
+-- Why the queue does not work now, or nil when it does.
+local function OffReason()
+    if not IsWarlock() then
+        return NOT_WARLOCK_TEXT
+    elseif not CanSummon() then
+        return NO_RITUAL_TEXT
+    elseif not db.enabled then
+        return OFF_TEXT
+    end
+    return nil
+end
+
+local function ShardCount()
+    local count
+    if C_Item and type(C_Item.GetItemCount) == "function" then
+        count = C_Item.GetItemCount(SHARD_ITEM_ID)
+    elseif type(GetItemCount) == "function" then
+        count = GetItemCount(SHARD_ITEM_ID)
+    end
+    if IsSecret(count) or type(count) ~= "number" then
+        return nil
+    end
+    return count
 end
 
 -- The group's unit tokens, without you.
@@ -188,6 +240,18 @@ local function Prune()
     end
 end
 
+-- The player whose ritual is being cast now. Until the cast ends the button
+-- keeps aiming at them, so a second key press cannot change your target.
+local CAST_SECONDS = 10 -- never hold the aim longer than this
+local castingEntry, castingSince = nil, 0
+
+local function HeldEntry()
+    if castingEntry and GetTime() - castingSince < CAST_SECONDS then
+        return castingEntry
+    end
+    return nil
+end
+
 -- The first entry that can be summoned, and its unit.
 local function NextTarget()
     for _, entry in ipairs(queue) do
@@ -207,9 +271,15 @@ local function ApplySecure()
     end
     secureDirty = false
     rosterChanged = false
-    local entry, unit = NextTarget()
-    currentEntry = entry
-    if entry then
+    local held = HeldEntry()
+    local entry, unit = held, held and FindUnit(held)
+    if not held then
+        entry, unit = NextTarget()
+        currentEntry = entry
+    else
+        currentEntry = nil
+    end
+    if entry and unit then
         button:SetAttribute("type", "macro")
         button:SetAttribute("macrotext", "/target " .. unit .. "\n/cast " .. RitualName())
         aimName = entry.name
@@ -218,7 +288,7 @@ local function ApplySecure()
         button:SetAttribute("macrotext", nil)
         aimName = nil
     end
-    if (#queue > 0 and not userHidden) or db.keepShown then
+    if not OffReason() and ((#queue > 0 and not userHidden) or db.keepShown) then
         frame:Show()
     else
         frame:Hide()
@@ -230,6 +300,14 @@ local function Render()
         return
     end
     title:SetText("Summon queue (" .. #queue .. ")")
+    -- Every summon uses one Soul Shard: red when they are too few.
+    local shards = ShardCount()
+    if shards then
+        local color = shards < math.max(#queue, 1) and "|cffff4040" or "|cffffffff"
+        shardText:SetText("Shards: " .. color .. shards .. "|r")
+    else
+        shardText:SetText("")
+    end
     for index = 1, MAX_ROWS do
         local row, entry = rows[index], queue[index]
         if entry then
@@ -258,10 +336,12 @@ local function Render()
         if rosterChanged and aimName then
             label = "Group changed: wait for combat end"
         elseif aimName then
-            label = "Still aims at " .. aimName .. " (combat)"
+            label = "Combat: aims at " .. aimName
         else
             label = "In combat"
         end
+    elseif HeldEntry() then
+        label = "Summoning " .. HeldEntry().name
     elseif currentEntry then
         label = "Summon " .. currentEntry.name
     elseif #queue > 0 then
@@ -324,6 +404,8 @@ local function CreateUI()
 
     title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 8, -6)
+    shardText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    shardText:SetPoint("TOPRIGHT", -24, -7)
 
     local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
     close:SetSize(20, 20)
@@ -345,6 +427,8 @@ local function CreateUI()
         row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         row.text:SetPoint("LEFT")
         row.text:SetJustifyH("LEFT")
+        row.text:SetWidth(WIDTH - 16)
+        row.text:SetWordWrap(false) -- a long name is cut, not spilled
         row:SetScript("OnClick", function(self)
             if self.entry then
                 Remove(self.entry)
@@ -372,20 +456,45 @@ local function CreateUI()
     if not button:GetFontString() then
         button.text:SetPoint("CENTER")
     end
+    button.text:SetWidth(WIDTH - 24)
+    button.text:SetWordWrap(false)
     frame:Hide()
 end
 
 -- Chat ---------------------------------------------------------------------------
 
 local CHAT_EVENTS = {"CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER", "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER",
-    "CHAT_MSG_RAID_WARNING", "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER"}
+    "CHAT_MSG_RAID_WARNING", "CHAT_MSG_INSTANCE_CHAT", "CHAT_MSG_INSTANCE_CHAT_LEADER", "CHAT_MSG_WHISPER"}
 
+-- "123, summon" -> {"123", "summon"}
+local function SplitKeywords(text)
+    local list = {}
+    for part in text:gmatch("[^,]+") do
+        local word = part:match("^%s*(.-)%s*$")
+        if word ~= "" then
+            list[#list + 1] = word
+        end
+    end
+    return list
+end
+
+-- The message starts with a keyword, alone or followed by other text
+-- ("123", "123 pls", "123!"), but not by more letters or digits ("1234").
 local function Matches(text)
     if IsSecret(text) or type(text) ~= "string" then
         return false
     end
-    local trimmed = text:match("^%s*(.-)%s*$")
-    return trimmed == (db.keyword or KEYWORD_DEFAULT)
+    local message = text:match("^%s*(.-)%s*$"):lower()
+    for _, keyword in ipairs(SplitKeywords(db.keyword)) do
+        if message:sub(1, #keyword) == keyword:lower() then
+            local after = message:sub(#keyword + 1, #keyword + 1)
+            -- Bytes from 128 up belong to an accented or non-Latin letter.
+            if after == "" or (not after:match("%w") and after:byte() < 128) then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function Whisper(sender, text)
@@ -394,6 +503,27 @@ local function Whisper(sender, text)
         if send then
             pcall(send, text, "WHISPER", nil, sender)
         end
+    end
+end
+
+-- Tells the group whom you summon, so that two others click the portal.
+local function Announce(entry)
+    if not db.announce or not IsInGroup() then
+        return
+    end
+    if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function"
+        and C_ChatInfo.InChatMessagingLockdown() then
+        return -- the game lets no addon write in chat now
+    end
+    local channel = "PARTY"
+    if LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
+        channel = "INSTANCE_CHAT"
+    elseif IsInRaid() then
+        channel = "RAID"
+    end
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if send then
+        pcall(send, "Summoning " .. entry.name .. ", please click the portal.", channel)
     end
 end
 
@@ -436,17 +566,24 @@ local events = CreateFrame("Frame")
 -- button targets them first). A ritual cast on someone not queued changes
 -- nothing.
 local RESTORE_SECONDS = 15
-local lastSummoned = nil -- {entry, time}: put back at the front if the ritual fails
+local lastSummoned = nil -- {entry, time, castGUID}: put back at the front if the ritual fails
+local castStarted = false -- a cast start came: the channel start after it is the same ritual
 
-local function OnRitualStarted()
+local function OnRitualStarted(castGUID)
+    lastSummoned = nil
+    castingEntry = nil
     for _, entry in ipairs(queue) do
         local unit = FindUnit(entry)
         if unit and UnitExists("target") and UnitIsUnit(unit, "target") then
             Remove(entry)
-            lastSummoned = {entry = entry, time = GetTime()}
+            lastSummoned = {entry = entry, time = GetTime(), castGUID = castGUID}
+            if castGUID then
+                castingEntry, castingSince = entry, GetTime()
+            end
             if entry == currentEntry then
                 currentEntry = nil
             end
+            Announce(entry)
             break
         end
     end
@@ -458,10 +595,32 @@ end
 local function OnRitualFailed()
     local last = lastSummoned
     lastSummoned = nil
+    castingEntry = nil
+    castStarted = false
     if last and GetTime() - last.time <= RESTORE_SECONDS and not IndexOf(last.entry) then
+        -- They may have asked again during the cast: keep one entry.
+        local unit = FindUnit(last.entry)
+        for index = #queue, 1, -1 do
+            if unit and FindUnit(queue[index]) == unit then
+                table.remove(queue, index)
+            end
+        end
         table.insert(queue, 1, last.entry)
-        Update()
     end
+    Update()
+end
+
+-- A second key press during the ritual also fires UNIT_SPELLCAST_FAILED, but
+-- the ritual goes on.
+-- A press that fails has its own cast ID, too.
+local function IsLastRitual(castGUID)
+    return lastSummoned ~= nil and not IsSecret(castGUID) and not IsSecret(lastSummoned.castGUID)
+        and castGUID ~= nil and castGUID == lastSummoned.castGUID
+end
+
+local function StillCasting()
+    return (type(UnitCastingInfo) == "function" and type(UnitCastingInfo("player")) ~= "nil")
+        or (type(UnitChannelInfo) == "function" and type(UnitChannelInfo("player")) ~= "nil")
 end
 
 local function IsRitual(spellID)
@@ -485,6 +644,7 @@ events:SetScript("OnEvent", function(_, event, ...)
         db = SummonQueueDB
         if db.whisper == nil then db.whisper = true end
         if db.sound == nil then db.sound = true end
+        if db.enabled == nil then db.enabled = true end
         if type(db.keyword) ~= "string" or db.keyword == "" then db.keyword = KEYWORD_DEFAULT end
         if type(db.minimap) ~= "table" then db.minimap = {} end
         if type(db.minimap.angle) ~= "number" then db.minimap.angle = 225 end
@@ -496,8 +656,13 @@ events:SetScript("OnEvent", function(_, event, ...)
         events:RegisterEvent("GROUP_ROSTER_UPDATE")
         events:RegisterEvent("PLAYER_REGEN_ENABLED")
         events:RegisterEvent("PLAYER_REGEN_DISABLED")
+        events:RegisterEvent("BAG_UPDATE_DELAYED")
+        if IsWarlock() and not CanSummon() then
+            events:RegisterEvent("SPELLS_CHANGED") -- the spellbook may load later
+        end
         events:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
         events:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+        events:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
         events:RegisterUnitEvent("UNIT_SPELLCAST_FAILED", "player")
         events:RegisterUnitEvent("UNIT_SPELLCAST_INTERRUPTED", "player")
         events:UnregisterEvent("ADDON_LOADED")
@@ -517,22 +682,55 @@ events:SetScript("OnEvent", function(_, event, ...)
             SavePosition()
         end
         Update()
+    elseif event == "SPELLS_CHANGED" then
+        if CanSummon() then
+            events:UnregisterEvent("SPELLS_CHANGED")
+            Update()
+            RefreshOptions()
+        end
+    elseif event == "BAG_UPDATE_DELAYED" then
+        if frame:IsShown() then
+            Render() -- the Soul Shard count
+        end
     elseif event == "PLAYER_REGEN_DISABLED" then
         Render()
-    elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
-        local _, _, spellID = ...
+    elseif event == "UNIT_SPELLCAST_START" then
+        local _, castGUID, spellID = ...
         if IsRitual(spellID) then
-            OnRitualStarted()
+            castStarted = true
+            OnRitualStarted(castGUID)
         end
-    elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+    elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
         local _, _, spellID = ...
         if IsRitual(spellID) then
+            if castStarted then
+                castStarted = false -- the ritual already counted at its cast start
+                castingEntry = nil
+                Update()
+            else
+                OnRitualStarted()
+            end
+        end
+    elseif event == "UNIT_SPELLCAST_STOP" then
+        local _, _, spellID = ...
+        if castingEntry and IsRitual(spellID) then
+            castingEntry = nil
+            Update()
+        end
+    elseif event == "UNIT_SPELLCAST_INTERRUPTED" then
+        local _, _, spellID = ...
+        if IsRitual(spellID) then
+            OnRitualFailed()
+        end
+    elseif event == "UNIT_SPELLCAST_FAILED" then
+        local _, castGUID, spellID = ...
+        if IsRitual(spellID) and IsLastRitual(castGUID) and not StillCasting() then
             OnRitualFailed()
         end
     else
         local text, sender = ...
         local guid = select(12, ...)
-        if Matches(text) then
+        if not OffReason() and Matches(text) then
             Join(sender, guid)
         end
     end
@@ -575,7 +773,10 @@ end
 
 -- Show or hide the queue window (it holds a secure button: not in combat).
 local function ToggleWindow()
-    if InCombatLockdown() then
+    local reason = OffReason()
+    if reason then
+        Print(reason)
+    elseif InCombatLockdown() then
         Print("Not in combat.")
     elseif frame:IsShown() then
         db.keepShown = false
@@ -591,7 +792,10 @@ local function ToggleWindow()
 end
 
 local function AddTarget()
-    if UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player") then
+    local reason = OffReason()
+    if reason then
+        Print(reason)
+    elseif UnitExists("target") and UnitIsPlayer("target") and not UnitIsUnit("target", "player") then
         local name, last = UnitName("target")
         if IsSecret(name) or IsSecret(last) or type(name) ~= "string" then
             return
@@ -610,35 +814,65 @@ end
 
 local function ClearQueue()
     wipe(queue)
+    lastSummoned = nil -- an interrupted ritual must not refill it
     Update()
     Print("Queue emptied.")
 end
 
 -- Returns true when the keyword changed.
 local function SetKeyword(text)
-    text = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
+    text = table.concat(SplitKeywords(type(text) == "string" and text or ""), ", ")
     if text == "" then
         return false
     end
     db.keyword = text
     RefreshOptions()
-    Print("Keyword is now \"" .. text .. "\".")
+    Print("Players now join with: " .. text)
     return true
 end
 
 -- Options ------------------------------------------------------------------------
 
 local OPTIONS_WIDTH = 350
-local OPTIONS_HEIGHT = 300
+local OPTIONS_HEIGHT = 328
+local HINT_TEXT = "Key binding: Options > Keybindings > AddOns > Summon Queue. Commands: /sq help"
 local optionsWindow = nil
 local minimapButton = nil
 
 local function SetMinimapShown(shown)
     db.minimap.hide = not shown
     if minimapButton then
-        minimapButton:SetShown(shown)
+        minimapButton:SetShown(shown and IsWarlock())
     end
     RefreshOptions()
+end
+
+-- The minimap icon is grey while the addon is off.
+local function ShowEnabledOnMinimap()
+    if minimapButton then
+        minimapButton.icon:SetDesaturated(OffReason() ~= nil)
+    end
+end
+
+-- The main switch. Off: the keyword is ignored, nobody is whispered, no sound
+-- plays, and the queue is emptied. In combat the window hides, and the secure
+-- button lets go of its target, when combat ends (Update runs then).
+local function SetEnabled(on)
+    if on and not CanSummon() then
+        Print(OffReason())
+        return
+    end
+    db.enabled = on
+    if on then
+        userHidden = false
+    else
+        wipe(queue)
+        lastSummoned = nil
+        castingEntry = nil
+    end
+    Update()
+    RefreshOptions()
+    Print(on and "ON: players can join the queue." or "OFF: the keyword is ignored and no messages are sent.")
 end
 
 -- The option controls, built inside any parent frame. Every copy reads the
@@ -650,6 +884,9 @@ local CHECKS = {
     {label = "Play a sound when someone joins",
         get = function() return db.sound end,
         set = function(on) db.sound = on end},
+    {label = "Tell the group whom you are summoning",
+        get = function() return db.announce end,
+        set = function(on) db.announce = on end},
     {label = "Keep the queue window shown when empty",
         get = function() return db.keepShown end,
         set = function(on) db.keepShown = on; if on then userHidden = false end; Update() end},
@@ -661,10 +898,100 @@ local CHECKS = {
         set = function(on) SetMinimapShown(on) end},
 }
 
+-- A sliding ON/OFF switch in the addon's colors, drawn with the game's own
+-- round texture: a pill is two circles and a bar between them.
+local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+local SWITCH_WIDTH, SWITCH_HEIGHT = 58, 24
+local SWITCH_SECONDS = 0.12
+
+local function CreatePill(parent, layer, inset)
+    local size = SWITCH_HEIGHT - 2 * inset
+    local left = parent:CreateTexture(nil, layer)
+    left:SetTexture(CIRCLE)
+    left:SetSize(size, size)
+    left:SetPoint("LEFT", inset, 0)
+    local right = parent:CreateTexture(nil, layer)
+    right:SetTexture(CIRCLE)
+    right:SetSize(size, size)
+    right:SetPoint("RIGHT", -inset, 0)
+    local middle = parent:CreateTexture(nil, layer)
+    middle:SetTexture("Interface\\Buttons\\WHITE8X8")
+    middle:SetSize(SWITCH_WIDTH - SWITCH_HEIGHT, size)
+    middle:SetPoint("CENTER")
+    return function(red, green, blue)
+        left:SetVertexColor(red, green, blue)
+        right:SetVertexColor(red, green, blue)
+        middle:SetVertexColor(red, green, blue)
+    end
+end
+
+local function CreateSwitch(parent)
+    local switch = CreateFrame("Button", nil, parent)
+    switch:SetSize(SWITCH_WIDTH, SWITCH_HEIGHT)
+    local colorEdge = CreatePill(switch, "BACKGROUND", 0)
+    local colorTrack = CreatePill(switch, "BORDER", 1.5)
+    local knob = switch:CreateTexture(nil, "ARTWORK")
+    knob:SetTexture(CIRCLE)
+    knob:SetSize(SWITCH_HEIGHT - 7, SWITCH_HEIGHT - 7)
+    switch.label = switch:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+
+    -- The knob slides between 0 (off, left) and 1 (on, right).
+    local place, goal = 0, 0
+    local function PlaceKnob()
+        local travel = SWITCH_WIDTH - SWITCH_HEIGHT
+        knob:ClearAllPoints()
+        knob:SetPoint("CENTER", switch, "LEFT", SWITCH_HEIGHT / 2 + place * travel, 0)
+    end
+    local function Slide(self, elapsed)
+        local step = elapsed / SWITCH_SECONDS
+        place = goal > place and math.min(goal, place + step) or math.max(goal, place - step)
+        PlaceKnob()
+        if place == goal then
+            self:SetScript("OnUpdate", nil)
+        end
+    end
+
+    function switch:SetOn(on)
+        goal = on and 1 or 0
+        self.label:ClearAllPoints()
+        if on then
+            colorEdge(0.76, 0.68, 0.98)
+            colorTrack(0.42, 0.30, 0.72)
+            knob:SetVertexColor(1, 1, 1)
+            self.label:SetPoint("CENTER", self, "LEFT", 21, 0)
+            self.label:SetText("|cffffffffON|r")
+        else
+            colorEdge(0.38, 0.34, 0.46)
+            colorTrack(0.14, 0.12, 0.18)
+            knob:SetVertexColor(0.62, 0.60, 0.68)
+            self.label:SetPoint("CENTER", self, "RIGHT", -20, 0)
+            self.label:SetText("|cffa09cacOFF|r")
+        end
+        self:SetScript("OnUpdate", place ~= goal and Slide or nil)
+        PlaceKnob()
+    end
+    return switch
+end
+
 local function BuildOptions(parent)
     local heading = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     heading:SetPoint("TOPLEFT", 16, -16)
     heading:SetText("Summon Queue")
+
+    local power = CreateSwitch(parent)
+    power:SetPoint("LEFT", heading, "RIGHT", 14, 0)
+    power:SetScript("OnClick", function()
+        SetEnabled(OffReason() ~= nil)
+    end)
+    power:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Turn Summon Queue on or off")
+        GameTooltip:AddLine("Off: the keyword is ignored, no whispers, no sound, no queue.", 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    power:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
 
     local boxes = {}
     for index, check in ipairs(CHECKS) do
@@ -686,13 +1013,13 @@ local function BuildOptions(parent)
     local top = -40 - #CHECKS * 28 - 10
     local keywordLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     keywordLabel:SetPoint("TOPLEFT", 18, top)
-    keywordLabel:SetText("Keyword players type in chat:")
+    keywordLabel:SetText("Keywords (comma between):")
 
     local keyword = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
     keyword:SetSize(120, 20)
     keyword:SetPoint("LEFT", keywordLabel, "RIGHT", 12, 0)
     keyword:SetAutoFocus(false)
-    keyword:SetMaxLetters(32)
+    keyword:SetMaxLetters(80)
     local function ResetKeyword(self)
         self:SetText(db.keyword or KEYWORD_DEFAULT)
         self:ClearFocus()
@@ -723,9 +1050,11 @@ local function BuildOptions(parent)
     hint:SetPoint("TOPLEFT", 18, top - 72)
     hint:SetWidth(OPTIONS_WIDTH - 36)
     hint:SetJustifyH("LEFT")
-    hint:SetText("Key binding: Options > Keybindings > AddOns > Summon Queue. Commands: /sq help")
 
     local function Refresh()
+        local reason = OffReason()
+        hint:SetText(reason and reason ~= OFF_TEXT and reason or HINT_TEXT)
+        power:SetOn(not reason)
         for _, box in ipairs(boxes) do
             box:SetChecked(box.check.get() and true or false)
         end
@@ -853,7 +1182,11 @@ local function CreateMinimapButton()
     minimapButton:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText("Summon Queue")
-        GameTooltip:AddLine("In queue: " .. #queue, 1, 1, 1)
+        if not OffReason() then
+            GameTooltip:AddLine("In queue: " .. #queue, 1, 1, 1)
+        else
+            GameTooltip:AddLine("OFF", 1, 0.3, 0.3)
+        end
         GameTooltip:AddLine("Left-click: options", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: show or hide the queue", 0.8, 0.8, 0.8)
         if self:GetParent() == Minimap then
@@ -866,7 +1199,9 @@ local function CreateMinimapButton()
     end)
 
     PlaceMinimapButton()
-    minimapButton:SetShown(not db.minimap.hide)
+    minimapButton:SetShown(not db.minimap.hide and IsWarlock())
+    optionRefreshers[#optionRefreshers + 1] = ShowEnabledOnMinimap
+    ShowEnabledOnMinimap()
 end
 
 CreateExtras = function()
@@ -878,14 +1213,16 @@ end
 
 local HELP = {
     "/sq - show or hide the queue window",
+    "/sq on, /sq off - turn the addon on or off",
     "/sq options - open the options",
     "/sq add - add your target to the queue",
     "/sq clear - empty the queue",
     "/sq macro - create the \"Summon Next\" macro",
     "/sq whisper - turn the queue whispers on or off",
     "/sq sound - turn the join sound on or off",
+    "/sq announce - tell the group whom you are summoning, on or off",
     "/sq minimap - show or hide the minimap button",
-    "/sq keyword <text> - change the keyword (now: %s)",
+    "/sq keyword <words> - change the keywords, comma between (now: %s)",
     "Key binding: Options > Keybindings > AddOns > Summon Queue.",
 }
 
@@ -894,8 +1231,12 @@ SLASH_SUMMONQUEUE2 = "/summonqueue"
 SlashCmdList.SUMMONQUEUE = function(message)
     local command, rest = (message or ""):match("^%s*(%S*)%s*(.-)%s*$")
     command = (command or ""):lower()
-    if command == "" then
+    if not IsWarlock() then
+        Print(NOT_WARLOCK_TEXT)
+    elseif command == "" then
         ToggleWindow()
+    elseif command == "on" or command == "off" then
+        SetEnabled(command == "on")
     elseif command == "options" or command == "config" then
         ToggleOptions()
     elseif command == "add" then
@@ -912,6 +1253,10 @@ SlashCmdList.SUMMONQUEUE = function(message)
         db.sound = not db.sound
         RefreshOptions()
         Print("Join sound " .. (db.sound and "on." or "off."))
+    elseif command == "announce" then
+        db.announce = not db.announce
+        RefreshOptions()
+        Print("Group message " .. (db.announce and "on." or "off."))
     elseif command == "minimap" then
         SetMinimapShown(db.minimap.hide == true)
         Print("Minimap button " .. (db.minimap.hide and "hidden." or "shown."))
@@ -919,7 +1264,7 @@ SlashCmdList.SUMMONQUEUE = function(message)
         SetKeyword(rest)
     else
         for _, line in ipairs(HELP) do
-            Print(line:format(db.keyword))
+            Print((line:gsub("%%s", function() return db.keyword end)))
         end
     end
 end

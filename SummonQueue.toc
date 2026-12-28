@@ -4,7 +4,7 @@
 ## Author: Manke
 ## X-License: GPL-3.0
 ## X-Curse-Project-ID: 1881796
-## Version: 1.0.0
+## Version: 1.1.0
 ## IconTexture: Interface\Icons\Spell_Shadow_Twilight
 ## SavedVariablesPerCharacter: SummonQueueDB
 ## DefaultState: enabled
